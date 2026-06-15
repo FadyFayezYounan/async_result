@@ -4,7 +4,7 @@
 /// that doesn't contain success data (i.e., when [isSuccess] is false).
 ///
 /// Generic Parameters:
-/// * [S] - The type of success data that was expected but not found
+/// * [T] - The type of success data that was expected but not found
 /// * [E] - The type of error that could be present instead
 ///
 /// Example:
@@ -34,7 +34,7 @@ final class AsyncResultDataNotFoundException<T, E> implements Exception {
 /// that doesn't contain error data (i.e., when [isError] is false).
 ///
 /// Generic Parameters:
-/// * [S] - The type of success data that could be present instead
+/// * [T] - The type of success data that could be present instead
 /// * [E] - The type of error that was expected but not found
 ///
 /// Example:

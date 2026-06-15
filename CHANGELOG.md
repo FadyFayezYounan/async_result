@@ -1,3 +1,15 @@
+## 1.2.0
+
+- Add `AsyncResult.guard` and `AsyncResult.guardAsync` to capture throwing
+  (synchronous and asynchronous) computations as an `AsyncResult`.
+- Add asynchronous transformations `mapAsync` and `flatMapAsync`.
+- Add `fold` to collapse a result into a single value.
+- Add `recoverWith` to recover from an error into another `AsyncResult`.
+- Add lazy fallbacks `getDataOrElseGet` and `getErrorOrElseGet`.
+- Documentation fixes: corrected the `flatMap` example, exception generic
+  parameters, and added missing API docs.
+- Metadata: added `repository` and `issue_tracker`, fixed `homepage`.
+
 ## 1.1.3
 
 - add fromJson and toJson methods to classes.
@@ -38,8 +50,6 @@
 
 - Add new methods and update readme file.
 
-```dart
-
 ## 1.0.3
 
 - Add new methods whenOrNull, maybeMap, mapOrNull and getDataOrElse.
@@ -55,4 +65,3 @@
 ## 1.0.0
 
 - Initial version.
-```

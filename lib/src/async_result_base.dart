@@ -631,6 +631,64 @@ sealed class AsyncResult<T, E> {
     return AsyncResult.initial();
   }
 
+  /// Runs a synchronous [computation] and captures its outcome in an [AsyncResult].
+  ///
+  /// If [computation] returns normally, the value is wrapped in [AsyncData].
+  /// If it throws, the thrown object and stack trace are passed to [onError]
+  /// and the mapped error is wrapped in [AsyncError]. This removes the need to
+  /// write manual `try`/`catch` blocks around throwing code.
+  ///
+  /// Parameters:
+  /// * [computation] - The (possibly throwing) function to run.
+  /// * [onError] - Maps the caught error and stack trace to the error type [E].
+  ///
+  /// Example:
+  /// ```dart
+  /// final result = AsyncResult.guard<int, String>(
+  ///   () => int.parse('42'),
+  ///   (error, stackTrace) => 'Parse failed: $error',
+  /// );
+  /// print(result.dataOrThrow); // output: 42
+  /// ```
+  static AsyncResult<T, E> guard<T, E>(
+    T Function() computation,
+    E Function(Object error, StackTrace stackTrace) onError,
+  ) {
+    try {
+      return AsyncResult<T, E>.data(computation());
+    } catch (error, stackTrace) {
+      return AsyncResult<T, E>.error(onError(error, stackTrace));
+    }
+  }
+
+  /// Runs an asynchronous [computation] and captures its outcome in an [AsyncResult].
+  ///
+  /// Awaits [computation]; if it completes normally the value is wrapped in
+  /// [AsyncData], and if it throws the error is mapped through [onError] and
+  /// wrapped in [AsyncError]. This is the async counterpart of [guard].
+  ///
+  /// Parameters:
+  /// * [computation] - The (possibly throwing) asynchronous function to run.
+  /// * [onError] - Maps the caught error and stack trace to the error type [E].
+  ///
+  /// Example:
+  /// ```dart
+  /// final result = await AsyncResult.guardAsync<User, String>(
+  ///   () => api.fetchUser(id),
+  ///   (error, stackTrace) => 'Failed to load user: $error',
+  /// );
+  /// ```
+  static Future<AsyncResult<T, E>> guardAsync<T, E>(
+    Future<T> Function() computation,
+    E Function(Object error, StackTrace stackTrace) onError,
+  ) async {
+    try {
+      return AsyncResult<T, E>.data(await computation());
+    } catch (error, stackTrace) {
+      return AsyncResult<T, E>.error(onError(error, stackTrace));
+    }
+  }
+
   /// Returns `true` if this result is in the initial state.
   /// Example:
   /// ```dart
@@ -812,14 +870,30 @@ sealed class AsyncResult<T, E> {
     required R Function() orElse,
   });
 
+  /// Calls [whenInitial] only if this result is in the initial state.
+  ///
+  /// Returns the callback's value for the initial state, otherwise `null`.
   R? whenInitial<R>(R Function() whenInitial);
 
+  /// Calls [whenLoading] only if this result is in the loading state.
+  ///
+  /// Returns the callback's value for the loading state, otherwise `null`.
   R? whenLoading<R>(R Function() whenLoading);
 
+  /// Calls [whenData] only if this result is in the success state.
+  ///
+  /// Returns the callback's value for the success state, otherwise `null`.
   R? whenData<R>(R Function(T data) whenData);
 
+  /// Calls [whenError] only if this result is in the error state.
+  ///
+  /// Returns the callback's value for the error state, otherwise `null`.
   R? whenError<R>(R Function(E error) whenError);
 
+  /// Like [when] but every handler is optional and unhandled states yield `null`.
+  ///
+  /// Only the states you provide a callback for are handled; all other states
+  /// return `null`.
   R? whenOrNull<R>({
     R Function()? initial,
     R Function()? loading,
@@ -1060,6 +1134,136 @@ sealed class AsyncResult<T, E> {
     void Function()? onLoading,
     void Function()? onInitial,
   });
+
+  /// Asynchronously transforms the data if successful, preserving other states.
+  ///
+  /// If this result contains data, awaits [mapper] and wraps the value in a new
+  /// success result. Initial, loading, and error states are propagated
+  /// unchanged. This is the asynchronous counterpart of [map].
+  ///
+  /// Parameters:
+  /// * [mapper] - Asynchronous function to transform the data.
+  ///
+  /// Example:
+  /// ```dart
+  /// final result = AsyncResult<int, String>.data(1);
+  /// final mapped = await result.mapAsync((x) async => x + 1);
+  /// print(mapped.dataOrThrow); // output: 2
+  /// ```
+  Future<AsyncResult<R, E>> mapAsync<R>(Future<R> Function(T data) mapper) {
+    return when<Future<AsyncResult<R, E>>>(
+      initial: () => Future.value(AsyncResult<R, E>.initial()),
+      loading: () => Future.value(AsyncResult<R, E>.loading()),
+      data: (data) async => AsyncResult<R, E>.data(await mapper(data)),
+      error: (error) => Future.value(AsyncResult<R, E>.error(error)),
+    );
+  }
+
+  /// Asynchronously chains another [AsyncResult]-returning operation on the data.
+  ///
+  /// If this result contains data, awaits [mapper] and returns its result.
+  /// Initial, loading, and error states are propagated unchanged. This is the
+  /// asynchronous counterpart of [flatMap].
+  ///
+  /// Parameters:
+  /// * [mapper] - Asynchronous function that returns another [AsyncResult].
+  ///
+  /// Example:
+  /// ```dart
+  /// final result = AsyncResult<int, String>.data(1);
+  /// final chained = await result.flatMapAsync(
+  ///   (x) async => AsyncResult<String, String>.data('value: $x'),
+  /// );
+  /// print(chained.dataOrThrow); // output: value: 1
+  /// ```
+  Future<AsyncResult<R, E>> flatMapAsync<R>(
+    Future<AsyncResult<R, E>> Function(T data) mapper,
+  ) {
+    return when<Future<AsyncResult<R, E>>>(
+      initial: () => Future.value(AsyncResult<R, E>.initial()),
+      loading: () => Future.value(AsyncResult<R, E>.loading()),
+      data: (data) => mapper(data),
+      error: (error) => Future.value(AsyncResult<R, E>.error(error)),
+    );
+  }
+
+  /// Collapses this result into a single value of type [R].
+  ///
+  /// Calls [onData] for the success state, [onError] for the error state, and
+  /// [orElse] for the in-flight states (initial and loading). Use [when] if you
+  /// need to distinguish initial from loading.
+  ///
+  /// Parameters:
+  /// * [onData] - Function to handle the success data.
+  /// * [onError] - Function to handle the error.
+  /// * [orElse] - Function to handle the initial and loading states.
+  ///
+  /// Example:
+  /// ```dart
+  /// final result = AsyncResult<int, String>.data(42);
+  /// final value = result.fold(
+  ///   onData: (data) => data,
+  ///   onError: (error) => -1,
+  ///   orElse: () => 0,
+  /// );
+  /// print(value); // output: 42
+  /// ```
+  R fold<R>({
+    required R Function(T data) onData,
+    required R Function(E error) onError,
+    required R Function() orElse,
+  }) {
+    return when<R>(
+      initial: orElse,
+      loading: orElse,
+      data: onData,
+      error: onError,
+    );
+  }
+
+  /// Recovers from an error by chaining another [AsyncResult].
+  ///
+  /// If this result contains an error, applies [recovery] and returns the
+  /// resulting [AsyncResult]. Otherwise, returns this result unchanged. This is
+  /// the [AsyncResult]-returning counterpart of [recover].
+  ///
+  /// Parameters:
+  /// * [recovery] - Function that converts the error into another [AsyncResult].
+  ///
+  /// Example:
+  /// ```dart
+  /// final result = AsyncResult<int, String>.error('failed');
+  /// final recovered = result.recoverWith((error) => AsyncResult.data(-1));
+  /// print(recovered.dataOrThrow); // output: -1
+  /// ```
+  AsyncResult<T, E> recoverWith(AsyncResult<T, E> Function(E error) recovery) {
+    return isError ? recovery(errorOrThrow) : this;
+  }
+
+  /// Returns the data if available, otherwise computes a default lazily.
+  ///
+  /// Unlike [getDataOrElse], [orElse] is only evaluated when this result does
+  /// not contain data, which avoids building an unused default value.
+  ///
+  /// Parameters:
+  /// * [orElse] - Function that produces the fallback value when no data exists.
+  ///
+  /// Example:
+  /// ```dart
+  /// final result = AsyncResult<int, String>.error('failed');
+  /// final value = result.getDataOrElseGet(() => expensiveDefault());
+  /// ```
+  T getDataOrElseGet(T Function() orElse) => isSuccess ? dataOrThrow : orElse();
+
+  /// Returns the error if available, otherwise computes a default lazily.
+  ///
+  /// Unlike [getErrorOrElse], [orElse] is only evaluated when this result does
+  /// not contain an error.
+  ///
+  /// Parameters:
+  /// * [orElse] - Function that produces the fallback value when no error exists.
+  E getErrorOrElseGet(E Function() orElse) =>
+      isError ? errorOrThrow : orElse();
 
   @override
   String toString() {

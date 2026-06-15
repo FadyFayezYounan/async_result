@@ -23,6 +23,7 @@ A type-safe state management solution for handling asynchronous operations in Fl
 - ✅ **Pattern matching**: Handle all states with `when()` method
 - ✅ **UI-friendly**: Direct mapping to Flutter widget states
 - ✅ **Functional utilities**: Transform data with `map()`, handle errors with `recover()`
+- ✅ **Async-friendly**: Capture exceptions with `guard()`/`guardAsync()` and chain async work with `mapAsync()`/`flatMapAsync()`
 
 ## Installation
 
@@ -30,7 +31,7 @@ Add this to your package's `pubspec.yaml` file:
 
 ```yaml
 dependencies:
-  async_result: ^1.1.2
+  async_result: ^1.2.0
 ```
 
 ## Quick Start with Bloc
@@ -292,8 +293,9 @@ class UserCubit extends Cubit<AsyncResult<UserProfile, String>> {
       // First operation: load user
       final userResult = await _loadUser(userId);
       
-      // Chain second operation: load user's posts
-      final profileResult = await userResult.flatMap((user) async {
+      // Chain second operation: load user's posts.
+      // Use flatMapAsync because the chained step is itself asynchronous.
+      final profileResult = await userResult.flatMapAsync((user) async {
         final postsResult = await _loadUserPosts(user.id);
         return postsResult.map((posts) => UserProfile(user, posts));
       });
@@ -322,6 +324,56 @@ class UserCubit extends Cubit<AsyncResult<UserProfile, String>> {
     }
   }
 }
+```
+
+### 3. `mapAsync()` / `flatMapAsync()` - Async Transformations ⭐⭐⭐
+
+`map()` and `flatMap()` are synchronous. When your transformation is itself
+asynchronous, use the `Async` variants, which return a `Future<AsyncResult>`:
+
+```dart
+// Transform data with an async function
+final result = AsyncResult<int, String>.data(1);
+final mapped = await result.mapAsync((x) async => await compute(x));
+
+// Chain an async operation that returns another AsyncResult
+final profile = await userResult.flatMapAsync((user) async {
+  final posts = await repository.fetchUserPosts(user.id);
+  return AsyncResult.data(UserProfile(user, posts));
+});
+```
+
+Non-success states (initial, loading, error) are propagated unchanged without
+ever invoking the async callback.
+
+### 4. `guard()` / `guardAsync()` - Capture Exceptions ⭐⭐⭐⭐
+
+Stop writing repetitive `try`/`catch` blocks. `guard` runs a throwing function
+and captures the outcome as an `AsyncResult`; `guardAsync` does the same for a
+`Future`:
+
+```dart
+class UserCubit extends Cubit<AsyncResult<User, String>> {
+  UserCubit() : super(const AsyncResult.initial());
+
+  Future<void> loadUser(String id) async {
+    emit(const AsyncResult.loading());
+
+    // No try/catch needed — guardAsync captures success and failure for you.
+    final result = await AsyncResult.guardAsync<User, String>(
+      () => _repository.fetchUser(id),
+      (error, stackTrace) => 'Failed to load user: $error',
+    );
+
+    emit(result);
+  }
+}
+
+// Synchronous variant
+final parsed = AsyncResult.guard<int, String>(
+  () => int.parse(userInput),
+  (error, stackTrace) => 'Invalid number: $userInput',
+);
 ```
 
 ## Error Handling Methods
@@ -601,6 +653,8 @@ class UserProfileCubit extends Cubit<AsyncResult<UserProfile, String>> {
 | `errorOrThrow` | Returns error if present, throws otherwise | None | `E` | `AsyncResultErrorNotFoundException` | `result.errorOrThrow` |
 | `getDataOrElse(T defaultValue)` | Returns data or default value | `defaultValue: T` | `T` | None | `result.getDataOrElse('default')` |
 | `getErrorOrElse(E defaultValue)` | Returns error or default value | `defaultValue: E` | `E` | None | `result.getErrorOrElse('no error')` |
+| `getDataOrElseGet(T Function())` | Returns data or lazily computed default | `orElse: T Function()` | `T` | None | `result.getDataOrElseGet(() => compute())` |
+| `getErrorOrElseGet(E Function())` | Returns error or lazily computed default | `orElse: E Function()` | `E` | None | `result.getErrorOrElseGet(() => 'no error')` |
 
 ### Pattern Matching Methods
 
@@ -613,16 +667,20 @@ class UserProfileCubit extends Cubit<AsyncResult<UserProfile, String>> {
 | `whenLoading<R>(R Function())` | Handle only loading state | `whenLoading: R Function()` | `R?` | `result.whenLoading(() => 'loading')` |
 | `whenData<R>(R Function(T))` | Handle only success state | `whenData: R Function(T)` | `R?` | `result.whenData((data) => data)` |
 | `whenError<R>(R Function(E))` | Handle only error state | `whenError: R Function(E)` | `R?` | `result.whenError((err) => err)` |
+| `fold<R>()` | Collapse to a value: data, error, or `orElse` for in-flight states | `onData: R Function(T)`, `onError: R Function(E)`, `orElse: R Function()` | `R` | `result.fold(onData: (x) => x, onError: (e) => -1, orElse: () => 0)` |
 
 ### Transformation Methods
 
 | Method | Description | Parameters | Returns | Example |
 |--------|-------------|------------|---------|---------|
 | `map<R>(R Function(T))` | Transform data if successful | `mapper: R Function(T)` | `AsyncResult<R, E>` | `result.map((x) => x * 2)` |
+| `mapAsync<R>(Future<R> Function(T))` | Asynchronously transform data if successful | `mapper: Future<R> Function(T)` | `Future<AsyncResult<R, E>>` | `await result.mapAsync((x) async => x * 2)` |
 | `mapError<F>(F Function(E))` | Transform error if present | `mapper: F Function(E)` | `AsyncResult<T, F>` | `result.mapError((e) => 'Error: $e')` |
 | `bimap<R, F>()` | Transform both data and error | `data: R Function(T)`, `error: F Function(E)` | `AsyncResult<R, F>` | `result.bimap(data: (x) => x.toString(), error: (e) => e.length)` |
 | `flatMap<R>(AsyncResult<R, E> Function(T))` | Chain AsyncResult operations | `mapper: AsyncResult<R, E> Function(T)` | `AsyncResult<R, E>` | `result.flatMap((x) => AsyncResult.data(x * 2))` |
+| `flatMapAsync<R>(Future<AsyncResult<R, E>> Function(T))` | Chain async AsyncResult operations | `mapper: Future<AsyncResult<R, E>> Function(T)` | `Future<AsyncResult<R, E>>` | `await result.flatMapAsync((x) async => AsyncResult.data(x * 2))` |
 | `recover(T Function(E))` | Convert error to success | `recovery: T Function(E)` | `AsyncResult<T, E>` | `result.recover((err) => -1)` |
+| `recoverWith(AsyncResult<T, E> Function(E))` | Recover from error into another AsyncResult | `recovery: AsyncResult<T, E> Function(E)` | `AsyncResult<T, E>` | `result.recoverWith((err) => AsyncResult.data(-1))` |
 | `swap()` | Swap success and error types | None | `AsyncResult<E, T>` | `result.swap()` |
 
 ### Conditional Transformation Methods
@@ -671,6 +729,13 @@ class UserProfileCubit extends Cubit<AsyncResult<UserProfile, String>> {
 | `combine4<T, U, V, W, E>()` | Combine four AsyncResults into record | Four AsyncResult parameters | `AsyncResult<({T first, U second, V third, W fourth}), E>` | `AsyncResult.combine4(r1, r2, r3, r4)` |
 | `combine5<T, U, V, W, X, E>()` | Combine five AsyncResults into record | Five AsyncResult parameters | `AsyncResult<({T first, U second, V third, W fourth, X fifth}), E>` | `AsyncResult.combine5(r1, r2, r3, r4, r5)` |
 | `combineIterable<E>(Iterable<AsyncResult<dynamic, E>>)` | Combine iterable of AsyncResults into list | `results: Iterable<AsyncResult<dynamic, E>>` | `AsyncResult<List<dynamic>, E>` | `AsyncResult.combineIterable(results)` |
+
+### Static Capture Methods
+
+| Method | Description | Parameters | Returns | Example |
+|--------|-------------|------------|---------|---------|
+| `guard<T, E>()` | Run a throwing function, capturing the outcome | `computation: T Function()`, `onError: E Function(Object, StackTrace)` | `AsyncResult<T, E>` | `AsyncResult.guard(() => parse(x), (e, s) => '$e')` |
+| `guardAsync<T, E>()` | Run a throwing Future, capturing the outcome | `computation: Future<T> Function()`, `onError: E Function(Object, StackTrace)` | `Future<AsyncResult<T, E>>` | `await AsyncResult.guardAsync(() => api.get(), (e, s) => '$e')` |
 
 ### Usage Examples
 
