@@ -781,6 +781,256 @@ void main() {
     });
   });
 
+  group('AsyncResult guard', () {
+    test('guard() captures a successful computation', () {
+      final result = AsyncResult.guard<int, String>(
+        () => 42,
+        (error, stackTrace) => 'error: $error',
+      );
+
+      expect(result.isSuccess, isTrue);
+      expect(result.dataOrThrow, equals(42));
+    });
+
+    test('guard() captures a thrown error via onError', () {
+      final result = AsyncResult.guard<int, String>(
+        () => throw const FormatException('bad'),
+        (error, stackTrace) => 'error: $error',
+      );
+
+      expect(result.isError, isTrue);
+      expect(result.errorOrThrow, contains('bad'));
+    });
+
+    test('guardAsync() captures a successful future', () async {
+      final result = await AsyncResult.guardAsync<int, String>(
+        () async => 42,
+        (error, stackTrace) => 'error: $error',
+      );
+
+      expect(result.isSuccess, isTrue);
+      expect(result.dataOrThrow, equals(42));
+    });
+
+    test('guardAsync() captures a thrown error via onError', () async {
+      final result = await AsyncResult.guardAsync<int, String>(
+        () async => throw Exception('network down'),
+        (error, stackTrace) => 'error: $error',
+      );
+
+      expect(result.isError, isTrue);
+      expect(result.errorOrThrow, contains('network down'));
+    });
+
+    test('guardAsync() provides the stack trace to onError', () async {
+      StackTrace? captured;
+      await AsyncResult.guardAsync<int, String>(
+        () async => throw Exception('boom'),
+        (error, stackTrace) {
+          captured = stackTrace;
+          return 'error';
+        },
+      );
+
+      expect(captured, isNotNull);
+    });
+  });
+
+  group('AsyncResult async transformations', () {
+    test('mapAsync() transforms data and preserves other states', () async {
+      final initial = AsyncResult<int, String>.initial();
+      final loading = AsyncResult<int, String>.loading();
+      final success = AsyncResult<int, String>.data(21);
+      final error = AsyncResult<int, String>.error('failed');
+
+      Future<String> mapper(int x) async => (x * 2).toString();
+
+      expect((await initial.mapAsync(mapper)).isInitial, isTrue);
+      expect((await loading.mapAsync(mapper)).isLoading, isTrue);
+      expect((await success.mapAsync(mapper)).dataOrThrow, equals('42'));
+      expect((await error.mapAsync(mapper)).errorOrThrow, equals('failed'));
+    });
+
+    test('mapAsync() does not call the mapper for non-data states', () async {
+      var called = false;
+      Future<int> mapper(int x) async {
+        called = true;
+        return x;
+      }
+
+      await AsyncResult<int, String>.error('failed').mapAsync(mapper);
+      expect(called, isFalse);
+    });
+
+    test('flatMapAsync() chains async AsyncResult operations', () async {
+      final success = AsyncResult<int, String>.data(42);
+      final error = AsyncResult<int, String>.error('failed');
+
+      Future<AsyncResult<String, String>> parse(int x) async {
+        if (x > 0) return AsyncResult.data('value: $x');
+        return AsyncResult.error('negative');
+      }
+
+      expect((await success.flatMapAsync(parse)).dataOrThrow,
+          equals('value: 42'));
+      expect((await error.flatMapAsync(parse)).errorOrThrow, equals('failed'));
+    });
+
+    test('flatMapAsync() preserves loading and initial states', () async {
+      final initial = AsyncResult<int, String>.initial();
+      final loading = AsyncResult<int, String>.loading();
+
+      Future<AsyncResult<String, String>> mapper(int x) async =>
+          AsyncResult.data('$x');
+
+      expect((await initial.flatMapAsync(mapper)).isInitial, isTrue);
+      expect((await loading.flatMapAsync(mapper)).isLoading, isTrue);
+    });
+  });
+
+  group('AsyncResult fold', () {
+    test('fold() routes each state to the correct branch', () {
+      final initial = AsyncResult<int, String>.initial();
+      final loading = AsyncResult<int, String>.loading();
+      final success = AsyncResult<int, String>.data(42);
+      final error = AsyncResult<int, String>.error('failed');
+
+      String fold(AsyncResult<int, String> r) => r.fold(
+            onData: (data) => 'data: $data',
+            onError: (err) => 'error: $err',
+            orElse: () => 'pending',
+          );
+
+      expect(fold(initial), equals('pending'));
+      expect(fold(loading), equals('pending'));
+      expect(fold(success), equals('data: 42'));
+      expect(fold(error), equals('error: failed'));
+    });
+  });
+
+  group('AsyncResult recoverWith', () {
+    test('recoverWith() recovers an error into another result', () {
+      final error = AsyncResult<int, String>.error('failed');
+
+      final recoveredToData =
+          error.recoverWith((err) => AsyncResult.data(-1));
+      final recoveredToError =
+          error.recoverWith((err) => AsyncResult.error('mapped: $err'));
+
+      expect(recoveredToData.dataOrThrow, equals(-1));
+      expect(recoveredToError.errorOrThrow, equals('mapped: failed'));
+    });
+
+    test('recoverWith() leaves non-error states unchanged', () {
+      final success = AsyncResult<int, String>.data(42);
+      final loading = AsyncResult<int, String>.loading();
+
+      expect(
+        success.recoverWith((err) => AsyncResult.data(-1)).dataOrThrow,
+        equals(42),
+      );
+      expect(
+        loading.recoverWith((err) => AsyncResult.data(-1)).isLoading,
+        isTrue,
+      );
+    });
+  });
+
+  group('AsyncResult lazy fallbacks', () {
+    test('getDataOrElseGet() returns data without calling orElse', () {
+      var called = false;
+      final success = AsyncResult<int, String>.data(42);
+
+      final value = success.getDataOrElseGet(() {
+        called = true;
+        return 0;
+      });
+
+      expect(value, equals(42));
+      expect(called, isFalse);
+    });
+
+    test('getDataOrElseGet() computes the fallback when no data', () {
+      final error = AsyncResult<int, String>.error('failed');
+      expect(error.getDataOrElseGet(() => -1), equals(-1));
+    });
+
+    test('getErrorOrElseGet() returns error without calling orElse', () {
+      var called = false;
+      final error = AsyncResult<int, String>.error('failed');
+
+      final value = error.getErrorOrElseGet(() {
+        called = true;
+        return 'fallback';
+      });
+
+      expect(value, equals('failed'));
+      expect(called, isFalse);
+    });
+
+    test('getErrorOrElseGet() computes the fallback when no error', () {
+      final success = AsyncResult<int, String>.data(42);
+      expect(success.getErrorOrElseGet(() => 'fallback'), equals('fallback'));
+    });
+  });
+
+  group('AsyncResult cross-state equality', () {
+    test('same in-flight states are equal, different ones are not', () {
+      expect(AsyncResult<int, String>.initial(),
+          equals(AsyncResult<int, String>.initial()));
+      expect(AsyncResult<int, String>.loading(),
+          equals(AsyncResult<int, String>.loading()));
+      expect(AsyncResult<int, String>.initial() ==
+          AsyncResult<int, String>.loading(), isFalse);
+      expect(AsyncResult<int, String>.data(42) ==
+          AsyncResult<int, String>.error('42'), isFalse);
+    });
+  });
+
+  group('AsyncResult nullable type support', () {
+    test('data(null) is a success with null payload', () {
+      final result = AsyncResult<int?, String>.data(null);
+
+      expect(result.isSuccess, isTrue);
+      expect(result.dataOrNull, isNull);
+      expect(result.dataOrThrow, isNull);
+      expect(result.getDataOrElse(5), isNull);
+    });
+
+    test('any() evaluates the predicate against a null payload', () {
+      final result = AsyncResult<int?, String>.data(null);
+      expect(result.any((value) => value == null), isTrue);
+    });
+  });
+
+  group('AsyncResult combine precedence', () {
+    test('error takes precedence over loading', () {
+      final error = AsyncResult<int, String>.error('failed');
+      final loading = AsyncResult<int, String>.loading();
+
+      expect(AsyncResult.combine2(loading, error).isError, isTrue);
+      expect(
+        AsyncResult.combine2(loading, error).errorOrThrow,
+        equals('failed'),
+      );
+    });
+
+    test('loading takes precedence over initial', () {
+      final loading = AsyncResult<int, String>.loading();
+      final initial = AsyncResult<int, String>.initial();
+
+      expect(AsyncResult.combine2(initial, loading).isLoading, isTrue);
+    });
+
+    test('combineIterable() on an empty iterable yields empty data', () {
+      final combined =
+          AsyncResult.combineIterable<String>(const []);
+
+      expect(combined.isSuccess, isTrue);
+      expect(combined.dataOrThrow, isEmpty);
+    });
+  });
+
   group('AsyncResult JSON Serialization', () {
     test('fromJson() creates data state from valid JSON', () {
       const jsonValue = 42;
